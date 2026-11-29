@@ -258,6 +258,88 @@ class TestEEGMoEGating(unittest.TestCase):
         self.assertEqual(len(moe.gate._rolling_buffer), 0)
 
 
+class TestFlowInferenceEngine(unittest.TestCase):
+    def test_inference_json_contract_and_shapes(self):
+        """Test FlowInferenceEngine JSON payload schema, auto-transpose, and crop/pad handling."""
+        import json
+        import numpy as np
+        from src.inference import FlowInferenceEngine, SCHEMA_VERSION
+
+        moe = EEGMoEClassifier(n_classes=2, channels=64, samples=350)
+        mean = torch.zeros(1, 1, 64, 1)
+        std = torch.ones(1, 1, 64, 1)
+        engine = FlowInferenceEngine(moe, mean, std, smoothing_alpha=0.6)
+
+        # Standard (64, 350) buffer
+        pred = engine.predict_window(np.random.randn(64, 350).astype(np.float32), timestamp=123.45)
+        payload = json.loads(pred.to_json())
+        self.assertEqual(payload["schema_version"], SCHEMA_VERSION)
+        self.assertEqual(payload["timestamp"], 123.45)
+        self.assertIn(payload["flow_state"], ("Flow", "Disrupted"))
+        self.assertIn(payload["active_expert"], ("EEGNet", "MS_SE_EEGNet"))
+        self.assertGreaterEqual(payload["flow_probability"], 0.0)
+        self.assertLessEqual(payload["flow_probability"], 1.0)
+        self.assertGreaterEqual(payload["gate_weight_msse"], 0.0)
+        self.assertLessEqual(payload["gate_weight_msse"], 1.0)
+        self.assertFalse(payload["calibrated"])
+
+        # Transposed (350, 64) and shorter (64, 200) buffers
+        pred_t = engine.predict_window(np.random.randn(350, 64).astype(np.float32))
+        pred_short = engine.predict_window(np.random.randn(64, 200).astype(np.float32))
+        self.assertIn(pred_t.flow_state, ("Flow", "Disrupted"))
+        self.assertIn(pred_short.flow_state, ("Flow", "Disrupted"))
+
+    def test_resting_baseline_calibration_and_reset(self):
+        """Test 2D continuous resting calibration updates channel norm & MoE gate reference, and resets cleanly."""
+        import numpy as np
+        from src.inference import FlowInferenceEngine
+
+        moe = EEGMoEClassifier(n_classes=2, channels=64, samples=350)
+        mean = torch.zeros(1, 1, 64, 1)
+        std = torch.ones(1, 1, 64, 1)
+        engine = FlowInferenceEngine(moe, mean, std)
+
+        # 10 windows of continuous resting EEG with shifted offset (+12 uV) and scale (3.5x)
+        rest_2d = (np.random.randn(64, 350 * 10) * 3.5 + 12.0).astype(np.float32)
+        summary = engine.calibrate_baseline(rest_2d)
+
+        self.assertTrue(summary["calibrated"])
+        self.assertEqual(summary["n_windows"], 10)
+        self.assertTrue(engine.is_calibrated)
+        self.assertGreater(engine.norm_mean.mean().item(), 10.0)
+        self.assertGreater(engine.norm_std.mean().item(), 2.5)
+
+        pred = engine.predict_window(rest_2d[:, :350])
+        self.assertTrue(pred.calibrated)
+
+        # Reset calibration back to original checkpoint stats
+        engine.reset_calibration()
+        self.assertFalse(engine.is_calibrated)
+        self.assertAlmostEqual(engine.norm_mean.mean().item(), 0.0, places=5)
+        self.assertAlmostEqual(engine.norm_std.mean().item(), 1.0, places=5)
+
+    def test_from_checkpoint_roundtrip(self):
+        """Test loading FlowInferenceEngine directly from an exported MoE checkpoint."""
+        import numpy as np
+        from src.inference import FlowInferenceEngine
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            moe = EEGMoEClassifier(n_classes=2, channels=64, samples=350)
+            norm_params = {
+                'channels': 64,
+                'samples': 350,
+                'mean': torch.zeros(1, 1, 64, 1),
+                'std': torch.ones(1, 1, 64, 1)
+            }
+            pt_path = os.path.join(tmpdir, "sub-02_moe_eegnet.pt")
+            save_eegnet_checkpoint(moe, norm_params, pt_path)
+
+            engine = FlowInferenceEngine.from_checkpoint(pt_path, device=torch.device("cpu"))
+            pred = engine.predict_window(np.random.randn(64, 350).astype(np.float32))
+            self.assertIn(pred.active_expert, ("EEGNet", "MS_SE_EEGNet"))
+
+
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -675,6 +675,10 @@ class EEGMoEClassifier(nn.Module):
         # Running standardization buffers for the 8 signal-quality features (calibrated during training)
         self.register_buffer("gate_feat_mean", torch.zeros(1, 8))
         self.register_buffer("gate_feat_std", torch.ones(1, 8))
+        # Reference mean of clean training epochs (used for shift-preserving per-user resting calibration)
+        self.register_buffer("gate_clean_ref_mean", torch.zeros(1, 8))
+        self.register_buffer("has_clean_ref", torch.tensor(False, dtype=torch.bool))
+
 
     def reset_stream_state(self):
         """Resets the internal 7-second rolling context buffer of the gating network."""

@@ -374,6 +374,9 @@ def train_moe_classifier(
         all_gate_feats = torch.cat([feats_clean, feats_noisy], dim=0)
         model.gate_feat_mean.copy_(all_gate_feats.mean(dim=0, keepdim=True))
         model.gate_feat_std.copy_(all_gate_feats.std(dim=0, keepdim=True) + 1e-5)
+        model.gate_clean_ref_mean.copy_(feats_clean.mean(dim=0, keepdim=True))
+        model.has_clean_ref.fill_(True)
+
 
     # Balanced class weights for task CrossEntropy
     n_0 = np.sum(y_train == 0)
@@ -565,8 +568,9 @@ def load_eegnet_checkpoint(checkpoint_path: str, device: torch.device = None) ->
     else:
         model = EEGNet(n_classes=2, channels=channels, samples=samples).to(device)
 
-    model.load_state_dict(checkpoint['model_state_dict'])
+    model.load_state_dict(checkpoint['model_state_dict'], strict=False)
     model.eval()
+
 
     norm_mean = checkpoint['norm_mean'].to(device)
     norm_std = checkpoint['norm_std'].to(device)
